@@ -1,5 +1,8 @@
 import { Router } from 'express';
 import * as authControllers from '../controller/auth.controller.js';
+import multer from 'multer';
+
+const upload = multer();
 const router = Router();
 
 //router.get("/register", authControllers.getRegisterPage);
@@ -26,19 +29,25 @@ router
   .post(authControllers.resendverificationLink);
 
 router.route('/verify-email-token').get(authControllers.verifyEmailToken);
-// router
-//   .route("/change-password")
-//   .get(authControllers.getChangePasswordPage)
-//   .post(authControllers.postChangePassword);
+
+router
+  .route('/edit-profile')
+  .get(authControllers.getEditProfilePage)
+  .post(upload.none(), authControllers.postEditProfile);
+
+router
+  .route('/change-password')
+  .get(authControllers.getChangePasswordPage)
+  .post(authControllers.postChangePassword);
 
 router
   .route('/reset-password')
   .get(authControllers.getResetPasswordPage)
   .post(authControllers.postForgotPassword);
 
-// router
-//   .route("/reset-password/:token")
-//   .get(authControllers.getResetPasswordTokenPage)
-//   .post(authControllers.postResetPasswordToken);
+router
+  .route('/reset-password/:token')
+  .get(authControllers.getResetPasswordTokenPage)
+  .post(authControllers.postResetPasswordToken);
 
 export default router;

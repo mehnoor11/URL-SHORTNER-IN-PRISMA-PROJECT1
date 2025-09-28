@@ -4,13 +4,19 @@ import {
   REFRESH_TOKEN_EXPIRY,
 } from '../constants/constants.js';
 import { db } from '../config/dbClient.js';
+import fs from 'fs/promises';
+import path from 'path';
 
 import argon2 from 'argon2';
 import jwt from 'jsonwebtoken';
 import crypto from 'crypto';
 import { is, lt } from 'zod/locales';
 import { PrismaClient } from '@prisma/client';
-import { sendEmail } from '../lib/nodemailer.js';
+import { link } from 'fs';
+import mjml2html from 'mjml';
+import ejs from 'ejs';
+import { sendEmail } from '../lib/send-email.js';
+
 const prisma = new PrismaClient();
 export const getUserByEmail = async (email) => {
   const user = await db.user.findUnique({
@@ -110,16 +116,24 @@ export const refreshTokens = async (refreshToken) => {
 export const createResetPasswordLink = async ({ userId }) => {
   const randomToken = crypto.randomBytes(32).toString('hex');
 
-  // const tokenHash = crypto
-  //   .createHash("sha256")
-  //   .update(randomToken)
-  //   .digest("hex");
-  const tokenHash = await argon2.hash(randomToken);
-  await db
-    .delete(passwordResetTokensTable)
-    .where(eq(passwordResetTokensTable.userId, userId));
+  const tokenHash = crypto
+    .createHash('sha256')
+    .update(randomToken)
+    .digest('hex');
 
-  await db.insert(passwordResetTokensTable).values({ userId, tokenHash });
+  await argon2.hash(randomToken);
+  await prisma.passwordResetToken.deleteMany({
+    where: { userId },
+  });
+
+  const expiresAt = new Date(Date.now() + 60 * 60 * 1000); // 1 hour expiry
+  await prisma.passwordResetToken.create({
+    data: {
+      userId,
+      tokenHash,
+      expiresAt,
+    },
+  });
 
   return `${process.env.FRONTEND_URL}/reset-password/${randomToken}`;
 };
@@ -278,14 +292,63 @@ export const sendNewEmailVerificationLink = async ({ email, userId }) => {
     token: randomToken,
   });
 
+  const mjmlTemplete = await fs.readFile(
+    path.join(import.meta.dirname, '..', 'emails', 'verify-email.mjml'),
+    'utf-8'
+  );
+  console.log('mjmlTemplete', mjmlTemplete);
+
+  const filledTemplete = ejs.render(mjmlTemplete, {
+    code: randomToken,
+    link: verifyEmailLink,
+  });
+
+  const htmlOutput = mjml2html(filledTemplete).html;
+
   // ✅ Now call sendEmail with the right email
   sendEmail({
     to: email,
     subject: 'Verify Your Email',
-    html: `
-      <h1>Click the link below to Verify Your Email</h1>
-      <p>You can use this token: <code>${randomToken}</code></p>
-      <a href="${verifyEmailLink}">${verifyEmailLink}</a>
-    `,
+    html: htmlOutput,
   }).catch((err) => console.log(err));
+};
+
+export const updateUserPassword = async (userId, newPassword) => {
+  const newHashPassword = await argon2.hash(newPassword); // use argon2.hash
+  const updatedUser = await prisma.user.update({
+    where: {
+      id: userId,
+    },
+    data: {
+      password: newHashPassword, // lowercase n
+    },
+  });
+  return updatedUser;
+};
+
+export const getResetPasswordToken = async (token) => {
+  const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
+
+  return await prisma.passwordResetToken.findFirst({
+    where: {
+      tokenHash,
+      expiresAt: {
+        gt: new Date(), // ensure token not expired
+      },
+    },
+  });
+};
+
+export const clearResetPasswordToken = async (userId) => {
+  // find user by email
+  const user = await prisma.user.findUnique({
+    where: { id: userId },
+  });
+
+  if (!user) return null;
+
+  // delete all verifyEmailTokens for that user
+  return await prisma.passwordResetToken.deleteMany({
+    where: { userId: user.id },
+  });
 };

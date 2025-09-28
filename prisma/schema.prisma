@@ -44,6 +44,16 @@ model VerifyEmailToken {
   user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
 }
 
+model PasswordResetToken {
+  id         Int      @id @default(autoincrement())
+  userId     Int
+  tokenHash  String   @db.Text
+  expiresAt  DateTime 
+  createdAt  DateTime @default(now())
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+
 
 model User {
   id        Int       @id @default(autoincrement())
@@ -56,6 +66,7 @@ model User {
   shortLinks shortLink[]   // back relation
   session session[] // back relation
   verifyEmailToken VerifyEmailToken[]  // back relation
+  passwordResetToken PasswordResetToken [] // back relation
 }
 
 

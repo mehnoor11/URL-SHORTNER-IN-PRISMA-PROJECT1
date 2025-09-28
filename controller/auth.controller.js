@@ -2,6 +2,7 @@ import e from 'express';
 import { db } from '../config/dbClient.js';
 import argon2 from 'argon2';
 import {
+  clearResetPasswordToken,
   clearUserSession,
   clearVerifyEmailTokens,
   createAccessToken,
@@ -9,9 +10,12 @@ import {
   createResetPasswordLink,
   createSession,
   findVerificationEmailToken,
+  getResetPasswordToken,
   getUserByEmail,
   hashPassword,
   sendNewEmailVerificationLink,
+  updateUserPassword,
+  verifyPassword,
   verifyUserEmailAndUpdate,
 } from '../services/auth.services.js';
 import {
@@ -21,10 +25,16 @@ import {
 import {
   forgotPasswordSchema,
   verifyEmailSchema,
+  verifyPasswordSchema,
+  verifyResetPasswordSchema,
+  verifyUserSchema,
 } from '../validators/auth-validator.js';
 import { findShortLinkById } from '../services/shortner.services.js';
-import { sendEmail } from '../lib/nodemailer.js';
 
+import fs from 'fs/promises';
+import path from 'path';
+import { getHtmlFromMjmlTemplate } from '../lib/get-html-from-mjml-template.js';
+import { sendEmail } from '../lib/send-email.js';
 const app = e();
 export const getRegisterPage = (req, res) => {
   return res.render('auth/register', {
@@ -70,8 +80,9 @@ export const postRegister = async (req, res) => {
 
   const hashedPassword = await hashPassword(password);
   const user = await createUser({ name, email, password: hashedPassword });
+  console.log('user created ', user);
   await authenticateUser({ req, res, user, name, email });
-  await sendNewEmailVerificationLink({ email: user.email, userId: user.id });
+  await sendNewEmailVerificationLink({ email, userId: user.id });
   res.redirect('/');
 };
 export const createUser = async ({ name, email, password }) => {
@@ -163,6 +174,8 @@ export const getMe = async (req, res) => {
 
 export const logoutUser = (req, res) => {
   try {
+    console.log('logoutUser route hit');
+    console.log('req.user', req.user);
     const clearSession = clearUserSession(req.user.sessionId);
     // Clear the access token cookie
     res.clearCookie('access_token');
@@ -229,15 +242,6 @@ export const getResetPasswordTokenPage = async (req, res) => {
   });
 };
 
-//! Extract password reset token from request parameters.
-//! Validate token authenticity, expiration, and match with a previously issued token.
-//! If valid, get new password from request body and validate using a schema (e.g., Zod) for complexity.
-//! Identify user ID linked to the token.
-//! Invalidate all existing reset tokens for that user ID.
-//! Hash the new password with a secure algorithm .
-//! Update the user's password in the database with the hashed version.
-//! Redirect to login page or return a success response.
-
 //postResetPasswordToken
 export const postResetPasswordToken = async (req, res) => {
   const { token } = req.params;
@@ -255,12 +259,15 @@ export const postResetPasswordToken = async (req, res) => {
   }
 
   const { newPassword } = data;
-
-  const user = await findUnique(passwordResetData.userId);
-
+  console.log('newPassword-----------', newPassword);
+  console.log('passwordResetData', passwordResetData);
+  console.log('req-----------', req.body);
+  const user = await db.user.findUnique({
+    where: { id: passwordResetData.userId },
+  });
+  console.log('user in postResetPasswordToken', user);
   await clearResetPasswordToken(user.id);
-
-  await updateUserPassword({ userId: user.id, newPassword });
+  await updateUserPassword(user.id, newPassword);
 
   return res.redirect('/login');
 };
@@ -358,5 +365,77 @@ export const verifyEmailToken = async (req, res) => {
   await verifyUserEmailAndUpdate(data.email);
   clearVerifyEmailTokens(data.email).catch((err) => console.log(err));
 
+  return res.redirect('/profile');
+};
+
+export const getEditProfilePage = async (req, res) => {
+  if (!req.user) return res.redirect('/');
+  const user = await db.user.findUnique({
+    where: { id: req.user.id },
+  });
+  console.log('user in edit profile', user);
+  if (!user) return res.status(404).send('User not found');
+
+  return res.render('auth/edit-profile', {
+    name: user.name,
+    errors: req.flash('errors'),
+    avatarUrl: '',
+  });
+};
+
+export const postEditProfile = async (req, res) => {
+  if (!req.user) return res.redirect('/');
+  console.log('req.body in edit profile', req.body);
+  const { data, error } = verifyUserSchema.safeParse(req.body);
+  if (error) {
+    console.log('error in edit profile', error);
+    const errorMessages = error?.errors?.map((err) => err.message);
+    req.flash('errors', errorMessages);
+    return res.redirect('/edit-profile');
+  }
+  const result = await db.user.update({
+    where: {
+      id: req.user.id,
+    },
+    data: {
+      name: data.name,
+    },
+  });
+  console.log('result', result);
+  return res.redirect('/profile');
+};
+
+export const getChangePasswordPage = async (req, res) => {
+  if (!req.user) return res.redirect('/');
+  return res.render('auth/change-password', {
+    errors: req.flash('errors'),
+  });
+};
+
+export const postChangePassword = async (req, res) => {
+  console.log('req.body---------', req.body);
+  const { data, error } = verifyPasswordSchema.safeParse(req.body);
+  if (error) {
+    const errorMessages = error?.issues?.map((err) => err.message);
+    req.flash('errors', errorMessages);
+    req.flash('formData', req.body);
+    return res.redirect('/change-password');
+  }
+
+  const { currentPassword, newPassword } = data;
+
+  const user = await db.user.findUnique({
+    where: { id: req.user.id },
+  });
+  if (!user) return res.status(404).send('User not found');
+
+  const isPasswordValid = verifyPassword(currentPassword, user.password);
+  if (!isPasswordValid) {
+    req.flash('errors', ['Current password is incorrect']);
+    return res.redirect('/change-password');
+  }
+  console.log('data---------', data);
+  const result = await updateUserPassword(req.user.id, data.newPassword);
+  console.log('result', result);
   return res.redirect('/profile');
 };

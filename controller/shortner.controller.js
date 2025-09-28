@@ -138,8 +138,8 @@ export const postShortenerEditPage = async (req, res) => {
   const { id } = req.params;
   try {
     const { url, shortCode } = req.body;
-    console.log("id----------", id);
-    console.log("req.body---------", req.body);
+    console.log('id----------', id);
+    console.log('req.body---------', req.body);
     const newUpdateShortCode = await updateShortCode({ id, url, shortCode });
     if (!newUpdateShortCode)
       return res.status(404).send('Short link not found');
